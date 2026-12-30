@@ -1,6 +1,7 @@
 // End-to-end tests: real InflectCallback + real engine -> simulated text field.
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
+#import <objc/runtime.h>
 #include <string>
 #include <vector>
 #include <map>
@@ -24,6 +25,12 @@ void InflectSetTapDisabledHandler(void (*handler)(void));
 }
 
 // ---- simulated OS ----
+@interface FakeApp : NSObject
+@property (copy) NSString *bundleIdentifier;
+@end
+@implementation FakeApp
+@end
+static FakeApp *frontApp; static bool wholeLetter=false; static int emptyChars=0; //U+202F, typed to clear autocomplete suggestions
 static vector<UniChar> text; static size_t sel=0;
 static NSArray *langs=@[@"en"]; static bool spotlight=false; static int windowCalls=0;
 static int sourceTag; static CFMutableStringRef fakeSource;
@@ -31,13 +38,17 @@ static void replaceSel(const UniChar*s,size_t n){ text.resize(text.size()-sel); 
 static void apply(CGEventRef e){
     if(CGEventGetType(e)!=kCGEventKeyDown) return;
     int kc=(int)CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode); CGEventFlags f=CGEventGetFlags(e);
-    if(kc==KEY_DELETE){ if(sel) replaceSel(NULL,0); else if(!text.empty()) text.pop_back(); return; }
+    if(kc==KEY_DELETE){ if(sel) replaceSel(NULL,0); else if(!text.empty()){
+        //Apple and Chromium text fields delete a letter with its combining mark, others delete one code point
+        bool mark=text.back()>=0x300&&text.back()<=0x36F; text.pop_back(); if(mark&&wholeLetter&&!text.empty()) text.pop_back(); } return; }
     if(kc==KEY_LEFT){ if((f&kCGEventFlagMaskShift)&&sel<text.size()) sel++; return; }
     UniChar b[64]; UniCharCount n=0; CGEventKeyboardGetUnicodeString(e,64,&n,b);
     if(kc!=0||n==0){ b[0]=keyCodeToCharacter(kc|((f&(kCGEventFlagMaskShift|kCGEventFlagMaskAlphaShift))?CAPS_MASK:0)); n=b[0]?1:0; if(kc==KEY_SPACE){b[0]=' ';n=1;} if(kc==KEY_RETURN){b[0]='\n';n=1;} }
     replaceSel(b,n);
 }
-void T_Post(CGEventTapProxy,CGEventRef e){ apply(e); }
+void T_Post(CGEventTapProxy,CGEventRef e){
+    UniChar c=0; UniCharCount n=0; CGEventKeyboardGetUnicodeString(e,1,&n,&c); if(c==0x202F&&CGEventGetType(e)==kCGEventKeyDown) emptyChars++;
+    apply(e); }
 TISInputSourceRef T_CopySource(void){ CFRetain(fakeSource); return (TISInputSourceRef)fakeSource; }
 void *T_GetProperty(TISInputSourceRef,CFStringRef k){ return CFEqual(k,kTISPropertyInputSourceLanguages)?(__bridge void*)langs:NULL; }
 CFArrayRef T_CopyWindows(CGWindowListOption,CGWindowID){ windowCalls++;
@@ -105,6 +116,9 @@ int main(int argc,char**argv){ @autoreleasepool{
     fakeSource=CFStringCreateMutable(NULL,0);
     NSDictionary*d=@{@"Spelling":@1,@"FixRecommendBrowser":@1,@"UseMacro":@1,@"UseSmartSwitchKey":@1,@"vRememberCode":@1,@"vOtherLanguage":@1};
     [[NSUserDefaults standardUserDefaults] registerDefaults:d];
+    //never depend on the app that is really in front
+    frontApp=[FakeApp new]; frontApp.bundleIdentifier=@"org.example.editor";
+    method_setImplementation(class_getInstanceMethod([NSWorkspace class],@selector(frontmostApplication)),imp_implementationWithBlock(^id(id){ return frontApp; }));
     InflectInit();
     printf("basic\n");
     eq("sentence",run("Tieesng Vieejt raats hay "),"Tiếng Việt rất hay ");
@@ -118,6 +132,13 @@ int main(int argc,char**argv){ @autoreleasepool{
     langs=@[@"en-AU"]; eq("regional English",run("vieejt "),"việt ");
     langs=@[]; eq("source without languages",run("vieejt "),"việt ");
     langs=@[@"en"]; reset(); type("vie"); langs=@[@"vi"]; type("abc"); langs=@[@"en"]; type("s "); eq("no stale word after source switch",get(),"vieabcs ");
+    printf("chromium fix\n");
+    { vFixChromiumBrowser=1;
+      for(NSString*app in @[@"com.google.Chrome",@"com.brave.Browser",@"com.microsoft.edgemac",@"com.microsoft.edgemac.Beta"]){
+        frontApp.bundleIdentifier=app; emptyChars=0;
+        eq(app.UTF8String,run("Tieesng Vieejt "),"Tiếng Việt "); eq("  uses selection, not the empty character",std::to_string(emptyChars),"0"); }
+      frontApp.bundleIdentifier=@"org.mozilla.firefox"; emptyChars=0; run("vieejt "); eq("other browsers unaffected",emptyChars>0?"empty":"none","empty");
+      vFixChromiumBrowser=0; frontApp.bundleIdentifier=@"org.example.editor"; }
     printf("spotlight\n");
     spotlight=true; eq("types in Spotlight",run("vieejt nam "),"việt nam "); spotlight=false;
     reset(); windowCalls=0; type("nguwowif vieejt nam "); printf("  window-list queries for one phrase: %d\n",windowCalls);
@@ -129,7 +150,10 @@ int main(int argc,char**argv){ @autoreleasepool{
     eq("still types",run("vieejt "),"việt ");
     printf("other tables\n");
     vCodeTable=3; eq("compound unicode",run("Tieesng Vieejt "),"Tiếng Việt ");
-    eq("compound: backspace",run("vieejt<<<"),"vi"); vCodeTable=0;
+    eq("compound: backspace",run("vieejt<<"),"vi");
+    wholeLetter=true; frontApp.bundleIdentifier=@"com.apple.TextEdit"; eq("compound: backspace in Apple apps",run("vieejt<<"),"vi"); eq("compound in Apple apps",run("Tieesng Vieejt "),"Tiếng Việt ");
+    frontApp.bundleIdentifier=@"com.microsoft.edgemac"; eq("compound: backspace in Edge",run("vieejt<<"),"vi");
+    wholeLetter=false; frontApp.bundleIdentifier=@"org.example.editor"; vCodeTable=0;
     printf("long words\n"); vRestoreIfWrongSpelling=1;
     { string s="as"; for(int i=0;i<30;i++) s+="b"; string want=s+" "; eq("restore 32-key word",run(s+" "),want); } vRestoreIfWrongSpelling=0;
     vRestoreIfWrongSpelling=1; reset(); type("bieesgg"); { string left=get(); mouse(); text.clear(); type("vieejt "); eq("click after a misspelled word starts fresh",get(),"việt "); }

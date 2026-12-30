@@ -37,6 +37,7 @@ The menu bar shows **í** while Vietnamese is on and **i** while it is off. Opti
 - Out-of-bounds reads, a crash with quick consonants on long words, and a crash on empty key history (VNI / compound Unicode).
 - Misplaced tones for "oao" with modern orthography, and "thuou" + w.
 - Restoring a 32-key word duplicated it, code conversion lowercased all text, and "reset to defaults" saved two wrong values.
+- The Chromium fix had no effect in the regular version of Microsoft Edge.
 - Fewer window server queries while typing.
 - Launch at login works again, and the project builds with current Xcode.
 
