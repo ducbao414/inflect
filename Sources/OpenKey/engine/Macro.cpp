@@ -88,12 +88,15 @@ void initMacroMap(const Byte* pData, const int& size) {
     Uint8 macroTextSize;
     Uint16 macroContentSize;
     for (int i = 0; i < macroCount; i++) {
+        if (cursor >= size) return; //truncated data
         macroTextSize = pData[cursor++];
+        if (cursor + macroTextSize + 2 > size) return;
         string macroText((char*)pData + cursor, macroTextSize);
         cursor += macroTextSize;
         
         memcpy(&macroContentSize, pData + cursor, 2);
         cursor+=2;
+        if (cursor + macroContentSize > size) return;
         string macroContent((char*)pData + cursor, macroContentSize);
         cursor += macroContentSize;
         

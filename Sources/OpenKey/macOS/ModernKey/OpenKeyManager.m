@@ -7,6 +7,7 @@
 //
 
 #import "OpenKeyManager.h"
+#import <Carbon/Carbon.h>
 
 extern void OpenKeyInit(void);
 
@@ -16,6 +17,11 @@ extern CGEventRef OpenKeyCallback(CGEventTapProxy proxy,
                                   void *refcon);
 
 extern NSString* ConvertUtil(NSString* str);
+extern void RequestNewSession(void);
+extern void OpenKeySetTapDisabledHandler(void (*handler)(void));
+extern BOOL OpenKeyIsOtherLanguageActive(void);
+extern int vLanguage;
+extern int vOtherLanguage;
 
 @interface OpenKeyManager ()
 
@@ -25,10 +31,18 @@ extern NSString* ConvertUtil(NSString* str);
 
 }
 static BOOL _isInited = NO;
+static BOOL _engineReady = NO;
 
 static CFMachPortRef      eventTap;
 static CGEventMask        eventMask;
 static CFRunLoopSourceRef runLoopSource;
+static NSTimer*           watchdog;
+
+static void onTapDisabled(void) {
+    //Accessibility may have just been revoked; forcing an untrusted tap back on can block the keyboard
+    if (eventTap && AXIsProcessTrusted())
+        CGEventTapEnable(eventTap, true);
+}
 
 +(BOOL)isInited {
     return _isInited;
@@ -38,58 +52,108 @@ static CFRunLoopSourceRef runLoopSource;
     if (_isInited)
         return true;
     
-    //init modernKey
-    OpenKeyInit();
+    if (!_engineReady) { //settings are loaded once, not on every wake
+        OpenKeyInit();
+        OpenKeySetTapDisabledHandler(onTapDisabled);
+        _engineReady = YES;
+    }
+    
+    if (!AXIsProcessTrusted())
+        return NO;
     
     // Create an event tap. We are interested in key presses.
-    eventMask = ((1 << kCGEventKeyDown) |
-                 (1 << kCGEventKeyUp) |
-                 (1 << kCGEventFlagsChanged) |
-                 (1 << kCGEventLeftMouseDown) |
-                 (1 << kCGEventRightMouseDown) |
-                 (1 << kCGEventLeftMouseDragged) |
-                 (1 << kCGEventRightMouseDragged));
+    eventMask = (CGEventMaskBit(kCGEventKeyDown) |
+                 CGEventMaskBit(kCGEventKeyUp) |
+                 CGEventMaskBit(kCGEventFlagsChanged) |
+                 CGEventMaskBit(kCGEventLeftMouseDown) |
+                 CGEventMaskBit(kCGEventRightMouseDown) |
+                 CGEventMaskBit(kCGEventLeftMouseDragged) |
+                 CGEventMaskBit(kCGEventRightMouseDragged));
     
     eventTap = CGEventTapCreate(kCGSessionEventTap,
                                 kCGHeadInsertEventTap,
-                                0,
+                                kCGEventTapOptionDefault,
                                 eventMask,
                                 OpenKeyCallback,
                                 NULL);
+    if (!eventTap)
+        return NO; //the watchdog tries again
     
-    if (!eventTap) {
-        
-        fprintf(stderr, "failed to create event tap\n");
-        return NO;
-    }
-    
-    _isInited = YES;
-    
-    // Create a run loop source.
     runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0);
-    
-    // Add to the current run loop.
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
-    
-    // Enable the event tap.
+    CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, kCFRunLoopCommonModes);
     CGEventTapEnable(eventTap, true);
     
+    _isInited = YES;
+    RequestNewSession();
     return YES;
 }
 
 +(BOOL)stopEventTap {
     if (_isInited) { //release all object
-        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
+        CGEventTapEnable(eventTap, false);
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, kCFRunLoopCommonModes);
         CFRelease(runLoopSource);
-        runLoopSource = nil;
+        runLoopSource = NULL;
         
         CFMachPortInvalidate(eventTap);
         CFRelease(eventTap);
-        eventTap = nil;
+        eventTap = NULL;
         
-        _isInited = false;
+        _isInited = NO;
     }
     return YES;
+}
+
+//Is the tap receiving keys? Repairs it when it is not.
++(BOOL)ensureEventTap {
+    if (_isInited) {
+        if (!AXIsProcessTrusted()) {
+            [self stopEventTap];
+            return NO;
+        }
+        if (CFMachPortIsValid(eventTap)) {
+            if (CGEventTapIsEnabled(eventTap))
+                return YES;
+            CGEventTapEnable(eventTap, true);
+            if (CGEventTapIsEnabled(eventTap)) {
+                RequestNewSession(); //keys were missed
+                return YES;
+            }
+        }
+        [self stopEventTap];
+    }
+    return [self initEventTap];
+}
+
++(void)startWatchdog:(void (^)(void))onTick {
+    [watchdog invalidate];
+    watchdog = [NSTimer timerWithTimeInterval:2.0 repeats:YES block:^(NSTimer* timer) {
+        [OpenKeyManager ensureEventTap];
+        onTick();
+    }];
+    watchdog.tolerance = 0.5;
+    [[NSRunLoop mainRunLoop] addTimer:watchdog forMode:NSRunLoopCommonModes];
+}
+
+//Why keys are currently not converted, nil when OpenKey is able to work
++(NSString*)pausedReason {
+    if (!AXIsProcessTrusted())
+        return @"Chưa có quyền Trợ năng (Accessibility)";
+    if (!_isInited || !CGEventTapIsEnabled(eventTap))
+        return @"Không nhận được bàn phím, đang thử lại...";
+    if (IsSecureEventInputEnabled()) { //macOS hides the keyboard from every tap, by design
+        NSDictionary* session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        pid_t pid = [session[@"kCGSSessionSecureInputPID"] intValue];
+        NSString* name = pid > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid].localizedName : nil;
+        return [NSString stringWithFormat:@"%@ đang bật nhập liệu bảo mật (mật khẩu)", name ?: @"Một ứng dụng"];
+    }
+    if (vLanguage == 1 && vOtherLanguage && OpenKeyIsOtherLanguageActive()) {
+        TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+        NSString* name = source ? [(__bridge NSString*)TISGetInputSourceProperty(source, kTISPropertyLocalizedName) copy] : nil;
+        if (source) CFRelease(source);
+        return [NSString stringWithFormat:@"macOS đang dùng bộ gõ \"%@\", hãy chuyển về ABC", name ?: @"?"];
+    }
+    return nil;
 }
 
 +(NSArray*)getTableCodes {
@@ -142,109 +206,5 @@ static CFRunLoopSourceRef runLoopSource;
     } else {
         [alert runModal];
     }
-}
-
-#pragma mark -AutoUpdate feature
-
-+(void)checkNewVersion:(NSWindow*)parent callbackFunc:(CheckNewVersionCallback) callback {
-    //load new version config
-    NSURLSession *aSession = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]];
-    [[aSession dataTaskWithURL:[NSURL URLWithString:@"https://raw.githubusercontent.com/tuyenvm/OpenKey/master/version.json"] completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        if (((NSHTTPURLResponse *)response).statusCode == 200) {
-            if (data) {
-                if(NSClassFromString(@"NSJSONSerialization")) {
-                    NSError *error = nil;
-                    id object = [NSJSONSerialization
-                                 JSONObjectWithData:data
-                                 options:0
-                                 error:&error];
-                    
-                    if(error) {  }
-                    if([object isKindOfClass:[NSDictionary class]]) {
-                        NSDictionary *results = object;
-                        NSDictionary *ver = [results valueForKey:@"latestVersion"];
-                        NSString* versionCodeString = [ver valueForKey:@"versionCode"];
-                        int versionCode = (int)[versionCodeString integerValue];
-                        int currentVersionCode = (int)[((NSString*)[[NSBundle mainBundle] objectForInfoDictionaryKey: @"CFBundleVersion"]) integerValue];
-                        
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            if (callback != nil) {
-                                callback();
-                            }
-                            if (versionCode > currentVersionCode || callback != nil) {
-                                [self showUpdateMessage:parent needUpdating:versionCode > currentVersionCode newVersion:[ver valueForKey:@"versionName"]];
-                            }
-                        });
-                    }
-                    else {
-                        //oh my god
-                    }
-                }
-                else {
-                    //can not parse json
-                }
-            }
-        }
-    }] resume];
-}
-
-+(void)showUpdateMessage:(NSWindow*)parent needUpdating:(BOOL)needUpdating newVersion:(NSString*)versionString {
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText:(needUpdating ? [NSString stringWithFormat:@"OpenKey Có phiên bản mới (%@), bạn có muốn cập nhật không?", versionString] : @"Bạn đang dùng phiên bản mới nhất!")];
-    [alert setInformativeText:(needUpdating ? @"Bấm 'Có' để cập nhật OpenKey." : @"")];
-    
-    if (!needUpdating) {
-        [alert addButtonWithTitle:@"OK"];
-    } else {
-        [alert addButtonWithTitle:@"Có"];
-        [alert addButtonWithTitle:@"Không"];
-    }
-    if (parent == nil) {
-        [alert.window makeKeyAndOrderFront:nil];
-        [alert.window setLevel:NSStatusWindowLevel];
-        NSModalResponse res = [alert runModal];
-        if (res == 1000 && needUpdating) {
-            [self launchUpdateHelper];
-        }
-    } else {
-        [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse returnCode) {
-            if (returnCode == 1000 && needUpdating) {
-                [self launchUpdateHelper];
-            }
-        }];
-    }
-}
-
-+(void)launchUpdateHelper {
-    //check update app has exist or not
-    NSError *copyError = nil;
-    NSString* target = [NSString stringWithFormat:@"%@/OpenKeyUpdate.app", [self getApplicationSupportFolder]];
-    [[NSFileManager defaultManager] removeItemAtPath:target error:&copyError];
-    if (![[NSFileManager defaultManager] fileExistsAtPath:target]) {
-        [[NSFileManager defaultManager] createDirectoryAtPath:[self getApplicationSupportFolder] withIntermediateDirectories:YES attributes:nil error:nil];
-        
-        if (![[NSFileManager defaultManager] copyItemAtPath:[self getUpdateBundlePath] toPath:target error:&copyError]) {
-            NSLog(@"Error on copy");
-        }
-    }
-    
-    NSWorkspace *workspace = [NSWorkspace sharedWorkspace];
-    NSURL *url = [NSURL fileURLWithPath:[workspace fullPathForApplication:target]];
-    NSError *error = nil;
-    NSArray *arguments = [NSArray arrayWithObjects: @"yeah", nil];
-    [workspace launchApplicationAtURL:url options:0 configuration:[NSDictionary dictionaryWithObject:arguments forKey:NSWorkspaceLaunchConfigurationArguments] error:&error];
-    
-    [NSApp terminate:0]; //exit main app
-}
-
-+(NSString*)getApplicationSupportFolder {
-    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
-    NSString *applicationSupportDirectory = [paths firstObject];
-    return [NSString stringWithFormat:@"%@/OpenKey", applicationSupportDirectory];
-}
-
-+(NSString*)getUpdateBundlePath {
-    NSString *currentpath = [[NSBundle mainBundle] bundlePath];
-    return [NSString stringWithFormat:@"%@/Contents/Library/LoginItems/OpenKeyUpdate.app", currentpath];
 }
 @end

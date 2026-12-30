@@ -1,3 +1,37 @@
+# OpenKey Fork
+
+A modified version of [OpenKey](https://github.com/tuyenvm/OpenKey) by Mai Vũ Tuyên, licensed under GPLv3 like the original.
+Forked from upstream commit `89c2fd3`, December 2026. Only the macOS app is maintained here. The original README follows below.
+
+## What changed
+
+**Vietnamese stops working, only plain letters come out**
+- macOS disables an event tap whose callback is too slow. OpenKey ignored that notice and stayed dead until restarted or until the Mac slept and woke. It is now re-enabled at once, with a check every 2 seconds as a backup (also covers a failed start after wake).
+- "viet", space, backspace, "ej" gave "vietej". Reopened words can be edited again.
+- Smart switch could apply the previous app's language after switching apps, and system helpers (Dock, login window, Touch ID prompt) could change it.
+- The convert hotkey showed a modal alert inside the event tap, which blocked it.
+- Clicking away from a misspelled word (with "restore if invalid" on) left the old word in the engine.
+- The menu's first line now says why OpenKey is paused: missing permission, secure input held by some app, or another macOS input source being active.
+
+**Other fixes**
+- Out-of-bounds reads, a crash with quick consonants on long words, and a crash on empty key history (VNI / compound Unicode).
+- Misplaced tones for "oao" with modern orthography, and "thuou" + w.
+- Restoring a 32-key word duplicated it; code conversion lowercased all text; "reset to defaults" saved two wrong values.
+- Fewer window-server queries while typing.
+- Builds with current Xcode (macOS 13+). Launch at login works again, using `SMAppService`.
+
+**Removed**
+- The update check and updater. The app contains no networking code; the update button opens the release page in a browser.
+
+## Build and test
+
+    ./build.sh        # signed app in ./build (IDENTITY=- for ad-hoc signing)
+    Tests/run.sh      # types every Vietnamese syllable through the real event callback, then fuzzes it
+
+See [AUDIT.md](AUDIT.md) for the security review.
+
+---
+
 
 # [OpenKey](http://open-key.org)
 ### [Download bản mới nhất](https://github.com/tuyenvm/OpenKey/releases)

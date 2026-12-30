@@ -28,7 +28,9 @@ void initSmartSwitchKey(const Byte* pData, const int& size) {
     Uint8 bundleIdSize;
     Uint8 value;
     for (int i = 0; i < count; i++) {
+        if (cursor >= size) return; //truncated data
         bundleIdSize = pData[cursor++];
+        if (cursor + bundleIdSize >= size) return;
         string bundleId((char*)pData + cursor, bundleIdSize);
         cursor += bundleIdSize;
         value = pData[cursor++];

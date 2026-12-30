@@ -47,6 +47,14 @@ extern int vSendKeyStepByStep;
 extern int vFixChromiumBrowser;
 extern int vPerformLayoutCompat;
 
+static void (*_tapDisabledHandler)(void) = NULL;
+static BOOL _wasOtherLanguage = NO;
+
+//Asking the window server is slow, so remember the answer until something could have opened or closed Spotlight
+static BOOL _spotlightCache = NO;
+static CFAbsoluteTime _spotlightCacheTime = 0;
+#define SPOTLIGHT_CACHE_SECONDS 1.0
+
 extern "C" {
     //app which must sent special empty character
     NSArray* _niceSpaceApp = @[@"com.sublimetext.3",
@@ -114,11 +122,14 @@ extern "C" {
         
         LOAD_DATA(vPerformLayoutCompat, vPerformLayoutCompat);
         
-        myEventSource = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        if (myEventSource == NULL)
+            myEventSource = CGEventSourceCreate(kCGEventSourceStatePrivate);
         pData = (vKeyHookState*)vKeyInit();
 
-        eventBackSpaceDown = CGEventCreateKeyboardEvent (myEventSource, 51, true);
-        eventBackSpaceUp = CGEventCreateKeyboardEvent (myEventSource, 51, false);
+        if (eventBackSpaceDown == NULL) {
+            eventBackSpaceDown = CGEventCreateKeyboardEvent (myEventSource, 51, true);
+            eventBackSpaceUp = CGEventCreateKeyboardEvent (myEventSource, 51, false);
+        }
         
         //init and load macro data
         NSUserDefaults *prefs = [NSUserDefaults standardUserDefaults];
@@ -147,19 +158,45 @@ extern "C" {
     void RequestNewSession() {
         //send event signal to Engine
         vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0);
+        //the engine keeps the word when it wants to restore a misspelling, but the caret has already moved
+        startNewSession();
         
         if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
             _syncKey.clear();
         }
     }
     
+    void setFrontMostApp(NSRunningApplication* app) {
+        if (app == nil || [app.bundleIdentifier isEqualToString:OPENKEY_BUNDLE])
+            return;
+        _frontMostApp = app.bundleIdentifier ?: (app.localizedName ?: @"UnknownApp");
+    }
+    
     void queryFrontMostApp() {
-        if ([[[NSWorkspace sharedWorkspace] frontmostApplication].bundleIdentifier compare:OPENKEY_BUNDLE] != 0) {
-            _frontMostApp = [[NSWorkspace sharedWorkspace] frontmostApplication].bundleIdentifier;
-            if (_frontMostApp == nil)
-                _frontMostApp = [[NSWorkspace sharedWorkspace] frontmostApplication].localizedName != nil ?
-                [[NSWorkspace sharedWorkspace] frontmostApplication].localizedName : @"UnknownApp";
+        setFrontMostApp([[NSWorkspace sharedWorkspace] frontmostApplication]);
+    }
+    
+    NSString* OpenKeyFrontMostApp() {
+        return _frontMostApp;
+    }
+    
+    void OpenKeySetTapDisabledHandler(void (*handler)(void)) {
+        _tapDisabledHandler = handler;
+    }
+    
+    //Is a non-English input source (Apple's Vietnamese Telex, Japanese,...) selected in macOS?
+    BOOL OpenKeyIsOtherLanguageActive() {
+        TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+        if (source == NULL) return NO;
+        BOOL result = NO;
+        //"Get" rule: languages and its elements are owned by the source, only the source is released
+        CFArrayRef languages = (CFArrayRef)TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages);
+        if (languages != NULL && CFArrayGetCount(languages) > 0) {
+            NSString* language = (__bridge NSString*)CFArrayGetValueAtIndex(languages, 0);
+            result = !([language isEqualToString:@"en"] || [language hasPrefix:@"en-"]);
         }
+        CFRelease(source);
+        return result;
     }
     
     NSString* ConvertUtil(NSString* str) {
@@ -175,7 +212,7 @@ extern "C" {
         return false;
     }
 
-    BOOL isSpotlightVisible() {
+    BOOL querySpotlightVisible() {
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
                                                                         kCGNullWindowID));
         for (NSDictionary *window in windows) {
@@ -184,6 +221,15 @@ extern "C" {
             }
         }
         return false;
+    }
+
+    BOOL isSpotlightVisible() {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - _spotlightCacheTime > SPOTLIGHT_CACHE_SECONDS || now < _spotlightCacheTime) {
+            _spotlightCache = querySpotlightVisible();
+            _spotlightCacheTime = now;
+        }
+        return _spotlightCache;
     }
 
     BOOL shouldUseRecommendWorkaround(NSString* topApp) {
@@ -204,24 +250,27 @@ extern "C" {
         [prefs setObject:_data forKey:@"smartSwitchKey"];
     }
     
-    void OnActiveAppChanged() { //use for smart switch key; improved on Sep 28th, 2019
-        queryFrontMostApp();
+    //System helpers that take focus for a moment. They must not change the language of the app behind them.
+    NSArray* _smartSwitchIgnoredApp = @[@"com.apple.dock", @"com.apple.loginwindow", @"com.apple.SecurityAgent",
+                                        @"com.apple.LocalAuthentication.UIAgent", @"com.apple.UserNotificationCenter"];
+    
+    void OnActiveAppChanged(NSRunningApplication* app) { //use for smart switch key; improved on Sep 28th, 2019
+        //Use the app from the notification: frontmostApplication may still return the previous app here,
+        //which applied the wrong app's language until the next app switch.
+        if (app.bundleIdentifier != nil && [_smartSwitchIgnoredApp containsObject:app.bundleIdentifier])
+            return;
+        setFrontMostApp(app);
         _languageTemp = getAppInputMethodStatus(string(_frontMostApp.UTF8String), vLanguage | (vCodeTable << 1));
+        if (_languageTemp == -1) { //first time we see this app, it takes the current setting
+            saveSmartSwitchKeyData();
+            return;
+        }
         if ((_languageTemp & 0x01) != vLanguage) { //for input method
-            if (_languageTemp != -1) {
-                vLanguage = _languageTemp;
-                [appDelegate onImputMethodChanged:NO];
-                startNewSession();
-            } else {
-                saveSmartSwitchKeyData();
-            }
+            vLanguage = _languageTemp & 0x01;
+            [appDelegate setInputMethod:vLanguage notify:NO];
         }
         if (vRememberCode && (_languageTemp >> 1) != vCodeTable) { //for remember table code feature
-            if (_languageTemp != -1) {
-                [appDelegate onCodeTableChanged:(_languageTemp >> 1)];
-            } else {
-                saveSmartSwitchKeyData();
-            }
+            [appDelegate onCodeTableChanged:(_languageTemp >> 1)];
         }
     }
     
@@ -371,13 +420,14 @@ extern "C" {
         CGEventTapPostEvent(_proxy, eventBackSpaceUp);
         
         if (IS_DOUBLE_CODE(vCodeTable)) { //VNI or Unicode Compound
-            if (_syncKey.back() > 1) {
+            if (!_syncKey.empty() && _syncKey.back() > 1) {
                 if (!(vCodeTable == 3 && containUnicodeCompoundApp(FRONT_APP))) {
                     CGEventTapPostEvent(_proxy, eventBackSpaceDown);
                     CGEventTapPostEvent(_proxy, eventBackSpaceUp);
                 }
             }
-            _syncKey.pop_back();
+            if (!_syncKey.empty())
+                _syncKey.pop_back();
         }
     }
     
@@ -393,13 +443,14 @@ extern "C" {
         CGEventTapPostEvent(_proxy, eventVkeyUp);
         
         if (IS_DOUBLE_CODE(vCodeTable)) { //VNI or Unicode Compound
-            if (_syncKey.back() > 1) {
+            if (!_syncKey.empty() && _syncKey.back() > 1) {
                 if (!(vCodeTable == 3 && containUnicodeCompoundApp(FRONT_APP))) {
                     CGEventTapPostEvent(_proxy, eventVkeyDown);
                     CGEventTapPostEvent(_proxy, eventVkeyUp);
                 }
             }
-            _syncKey.pop_back();
+            if (!_syncKey.empty())
+                _syncKey.pop_back();
         }
         CFRelease(eventVkeyDown);
         CFRelease(eventVkeyUp);
@@ -495,15 +546,16 @@ extern "C" {
         
         _newEventDown = CGEventCreateKeyboardEvent(myEventSource, 0, true);
         _newEventUp = CGEventCreateKeyboardEvent(myEventSource, 0, false);
-        CGEventKeyboardSetUnicodeString(_newEventDown, _willContinuteSending ? 16 : _newCharSize - offset, _newCharString);
-        CGEventKeyboardSetUnicodeString(_newEventUp, _willContinuteSending ? 16 : _newCharSize - offset, _newCharString);
+        CGEventKeyboardSetUnicodeString(_newEventDown, _j, _newCharString);
+        CGEventKeyboardSetUnicodeString(_newEventUp, _j, _newCharString);
         CGEventTapPostEvent(_proxy, _newEventDown);
         CGEventTapPostEvent(_proxy, _newEventUp);
         CFRelease(_newEventDown);
         CFRelease(_newEventUp);
 
         if (_willContinuteSending) {
-            SendNewCharString(dataFromMacro, dataFromMacro ? _k : 16);
+            SendNewCharString(dataFromMacro, dataFromMacro ? _k : pData->newCharCount - 1 - _k);
+            return; //the last chunk sends the control key
         }
         
         //the case when hCode is vRestore or vRestoreAndStartNewSession, the word is invalid and last key is control key such as TAB, LEFT ARROW, RIGHT ARROW,...
@@ -537,8 +589,8 @@ extern "C" {
             vLanguage = 0;
         if (HAS_BEEP(vSwitchKeyStatus))
             NSBeep();
-        [appDelegate onImputMethodChanged:YES];
-        startNewSession();
+        [appDelegate setInputMethod:vLanguage notify:YES];
+        RequestNewSession();
     }
     
     void handleMacro() {
@@ -599,6 +651,15 @@ extern "C" {
      * MAIN Callback.
      */
     CGEventRef OpenKeyCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+        //macOS turns the tap off when a callback was too slow (busy machine, sleep,...) and never turns it on again
+        if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+            _lastFlag = 0;
+            RequestNewSession(); //keys were missed
+            if (_tapDisabledHandler != NULL)
+                _tapDisabledHandler();
+            return event;
+        }
+        
         //dont handle my event
         if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == CGEventSourceGetSourceStateID(myEventSource)) {
             return event;
@@ -606,6 +667,12 @@ extern "C" {
         
         _flag = CGEventGetFlags(event);
         _keycode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        
+        //shortcuts, clicks and Esc/Return can open or close Spotlight
+        if ((type != kCGEventKeyDown && type != kCGEventKeyUp) || (OTHER_CONTROL_KEY) ||
+            _keycode == KEY_ESC || _keycode == KEY_RETURN || _keycode == KEY_ENTER) {
+            _spotlightCacheTime = 0;
+        }
         
         if (type == kCGEventKeyDown && vPerformLayoutCompat) {
             // If conversion fail, use current keycode
@@ -624,7 +691,7 @@ extern "C" {
                     return NULL;
                 }
                 if (GET_SWITCH_KEY(convertToolHotKey) == _keycode && checkHotKey(convertToolHotKey, GET_SWITCH_KEY(convertToolHotKey) != 0xFE)){
-                    [appDelegate onQuickConvert];
+                    dispatch_async(dispatch_get_main_queue(), ^{ [appDelegate onQuickConvert]; }); //may show a modal alert, must not block the tap
                     _lastFlag = 0;
                     _hasJustUsedHotKey = true;
                     return NULL;
@@ -644,7 +711,7 @@ extern "C" {
                 }
                 if (checkHotKey(convertToolHotKey, GET_SWITCH_KEY(convertToolHotKey) != 0xFE)) {
                     _lastFlag = 0;
-                    [appDelegate onQuickConvert];
+                    dispatch_async(dispatch_get_main_queue(), ^{ [appDelegate onQuickConvert]; }); //may show a modal alert, must not block the tap
                     _hasJustUsedHotKey = true;
                     return NULL;
                 }
@@ -691,22 +758,14 @@ extern "C" {
         }
 
         //if "turn off Vietnamese when in other language" mode on
-        if(vOtherLanguage){
-            TISInputSourceRef isource = TISCopyCurrentKeyboardInputSource();
-            if ( isource != NULL )
-            {
-                CFArrayRef languages = (CFArrayRef) TISGetInputSourceProperty(isource, kTISPropertyInputSourceLanguages);
-                
-                if (CFArrayGetCount(languages) > 0) {
-                    CFStringRef langRef = (CFStringRef)CFArrayGetValueAtIndex(languages, 0);
-                    NSString *currentLanguage = (__bridge NSString *)langRef;
-                    if(![currentLanguage isLike:@"en"]){
-                        return event;
-                    }
-                    CFRelease(langRef);
-                    CFRelease(isource);
-                }
+        if (vOtherLanguage && type == kCGEventKeyDown) {
+            BOOL other = OpenKeyIsOtherLanguageActive();
+            if (other != _wasOtherLanguage) { //keys typed in the other language are unknown to the engine
+                _wasOtherLanguage = other;
+                RequestNewSession();
             }
+            if (other)
+                return event;
         }
         
         //handle keyboard
@@ -761,7 +820,7 @@ extern "C" {
                 }
                 
                 //send backspace
-                if (pData->backspaceCount > 0 && pData->backspaceCount < MAX_BUFF) {
+                if (pData->backspaceCount > 0 && pData->backspaceCount <= MAX_BUFF + 1) { //+1: empty character
                     for (_i = 0; _i < pData->backspaceCount; _i++) {
                         SendBackspace();
                     }

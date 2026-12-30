@@ -22,7 +22,8 @@ extern ViewController* viewController;
 extern void OnTableCodeChange(void);
 extern void OnInputMethodChanged(void);
 extern void RequestNewSession(void);
-extern void OnActiveAppChanged(void);
+extern void OnActiveAppChanged(NSRunningApplication* app);
+extern NSString* OpenKeyFrontMostApp(void);
 
 //see document in Engine.h
 int vLanguage = 1;
@@ -89,12 +90,13 @@ extern bool convertToolDontAlertWhenCompleted;
     NSMenuItem* mnuVietnameseLocaleCP1258;
     
     NSMenuItem* mnuQuickConvert;
+    NSMenuItem* mnuStatus;
 }
 
 -(void)askPermission {
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setMessageText: [NSString stringWithFormat:@"OpenKey cần bạn cấp quyền để có thể hoạt động!"]];
-    [alert setInformativeText:@"Vui lòng chạy lại ứng dụng sau khi cấp quyền."];
+    [alert setInformativeText:@"OpenKey sẽ tự hoạt động ngay sau khi được cấp quyền Trợ năng (Accessibility)."];
 
     [alert addButtonWithTitle:@"Không"];
     [alert addButtonWithTitle:@"Cấp quyền"];
@@ -105,10 +107,26 @@ extern bool convertToolDontAlertWhenCompleted;
     NSModalResponse res = [alert runModal];
 
     if (res == 1001) {
-        MJAccessibilityOpenPanel();
+        MJAccessibilityOpenPanel(); //the watchdog starts the event tap once permission is granted
+    } else {
+        [NSApp terminate:0];
     }
+}
 
-    [NSApp terminate:0];
+//First launch of this fork: take over the settings of the original OpenKey
+-(void)migrateOriginalSettings {
+    NSUserDefaults* prefs = [NSUserDefaults standardUserDefaults];
+    if ([prefs objectForKey:@"NonFirstTime"] != nil)
+        return;
+    NSDictionary* old = [prefs persistentDomainForName:ORIGINAL_OPENKEY_BUNDLE];
+    for (NSString* key in old) {
+        if (![key hasPrefix:@"NS"] && ![key isEqualToString:@"DontCheckUpdate"])
+            [prefs setObject:old[key] forKey:key];
+    }
+}
+
+- (void)applicationWillFinishLaunching:(NSNotification *)aNotification {
+    [self migrateOriginalSettings];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
@@ -145,11 +163,16 @@ extern bool convertToolDontAlertWhenCompleted;
         return;
     }
     
-    // check if user granted Accessabilty permission
-    if (!MJAccessibilityIsEnabled()) {
-        [self askPermission];
+    // two OpenKeys would both rewrite every word
+    if ([NSRunningApplication runningApplicationsWithBundleIdentifier:ORIGINAL_OPENKEY_BUNDLE].count > 0) {
+        [OpenKeyManager showMessage:nil message:@"OpenKey bản gốc đang chạy" subMsg:@"Hãy thoát OpenKey bản gốc (và tắt khởi động cùng macOS) rồi mở lại OpenKey Fork."];
+        [NSApp terminate:nil];
         return;
     }
+    
+    // check if user granted Accessabilty permission
+    if (!MJAccessibilityIsEnabled())
+        [self askPermission];
     
     vShowIconOnDock = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"vShowIconOnDock"];
     if (vShowIconOnDock)
@@ -162,15 +185,12 @@ extern bool convertToolDontAlertWhenCompleted;
     
     //init
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (![OpenKeyManager initEventTap]) {
+        [OpenKeyManager initEventTap];
+        if ([[NSUserDefaults standardUserDefaults] integerForKey:@"ShowUIOnStartup"] == 1)
             [self onControlPanelSelected];
-        } else {
-            NSInteger showui = [[NSUserDefaults standardUserDefaults] integerForKey:@"ShowUIOnStartup"];
-            if (showui == 1) {
-                [self onControlPanelSelected];
-            }
-        }
         [self setQuickConvertString];
+        [self updateStatus];
+        [OpenKeyManager startWatchdog:^{ [self updateStatus]; }];
     });
     
     //load default config if is first launch
@@ -178,11 +198,6 @@ extern bool convertToolDontAlertWhenCompleted;
         [self loadDefaultConfig];
     }
     [[NSUserDefaults standardUserDefaults] setInteger:1 forKey:@"NonFirstTime"];
-    
-    //check update if enable
-    NSInteger dontCheckUpdate = [[NSUserDefaults standardUserDefaults] integerForKey:@"DontCheckUpdate"];
-    if (!dontCheckUpdate)
-        [OpenKeyManager checkNewVersion:nil callbackFunc:nil];
     
     //correct run on startup
     NSInteger val = [[NSUserDefaults standardUserDefaults] integerForKey:@"RunOnStartup"];
@@ -206,6 +221,11 @@ extern bool convertToolDontAlertWhenCompleted;
     
     theMenu = [[NSMenu alloc] initWithTitle:@""];
     [theMenu setAutoenablesItems:NO];
+    theMenu.delegate = self;
+    
+    mnuStatus = [theMenu addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    mnuStatus.enabled = NO;
+    [theMenu addItem:[NSMenuItem separatorItem]];
     
     menuInputMethod = [theMenu addItemWithTitle:@"Bật Tiếng Việt"
                                                      action:@selector(onInputMethodSelected)
@@ -245,6 +265,29 @@ extern bool convertToolDontAlertWhenCompleted;
     [statusItem setMenu:theMenu];
     
     [self fillData];
+}
+
+//Tell the user why there is no Vietnamese instead of silently typing plain letters
+-(void)updateStatus {
+    NSString* reason = [OpenKeyManager pausedReason];
+    NSString* text;
+    if (reason != nil)
+        text = [@"⚠️ Tạm dừng: " stringByAppendingString:reason];
+    else if (vLanguage == 1)
+        text = @"Đang gõ Tiếng Việt";
+    else if (vUseSmartSwitchKey)
+        text = [NSString stringWithFormat:@"Đang tắt Tiếng Việt (ghi nhớ cho %@)", OpenKeyFrontMostApp()];
+    else
+        text = @"Đang tắt Tiếng Việt";
+    if (![mnuStatus.title isEqualToString:text]) {
+        mnuStatus.title = text;
+        statusItem.button.toolTip = text;
+        statusItem.button.appearsDisabled = reason != nil;
+    }
+}
+
+-(void)menuNeedsUpdate:(NSMenu *)menu {
+    [self updateStatus];
 }
 
 -(void)setQuickConvertString {
@@ -291,14 +334,14 @@ extern bool convertToolDontAlertWhenCompleted;
     vFreeMark = 0; [[NSUserDefaults standardUserDefaults] setInteger:vFreeMark forKey:@"FreeMark"];
     vCheckSpelling = 1; [[NSUserDefaults standardUserDefaults] setInteger:vCheckSpelling forKey:@"Spelling"];
     vCodeTable = 0; [[NSUserDefaults standardUserDefaults] setInteger:vCodeTable forKey:@"CodeTable"];
-    vSwitchKeyStatus = DEFAULT_SWITCH_STATUS; [[NSUserDefaults standardUserDefaults] setInteger:vCodeTable forKey:@"SwitchKeyStatus"];
+    vSwitchKeyStatus = DEFAULT_SWITCH_STATUS; [[NSUserDefaults standardUserDefaults] setInteger:vSwitchKeyStatus forKey:@"SwitchKeyStatus"];
     vQuickTelex = 0; [[NSUserDefaults standardUserDefaults] setInteger:vQuickTelex forKey:@"QuickTelex"];
     vUseModernOrthography = 0; [[NSUserDefaults standardUserDefaults] setInteger:vUseModernOrthography forKey:@"ModernOrthography"];
     vRestoreIfWrongSpelling = 0; [[NSUserDefaults standardUserDefaults] setInteger:vRestoreIfWrongSpelling forKey:@"RestoreIfInvalidWord"];
     vFixRecommendBrowser = 1; [[NSUserDefaults standardUserDefaults] setInteger:vFixRecommendBrowser forKey:@"FixRecommendBrowser"];
     vUseMacro = 1; [[NSUserDefaults standardUserDefaults] setInteger:vUseMacro forKey:@"UseMacro"];
     vUseMacroInEnglishMode = 0; [[NSUserDefaults standardUserDefaults] setInteger:vUseMacroInEnglishMode forKey:@"UseMacroInEnglishMode"];
-    vSendKeyStepByStep = 0;[[NSUserDefaults standardUserDefaults] setInteger:vUseMacroInEnglishMode forKey:@"SendKeyStepByStep"];
+    vSendKeyStepByStep = 0;[[NSUserDefaults standardUserDefaults] setInteger:vSendKeyStepByStep forKey:@"SendKeyStepByStep"];
     vUseSmartSwitchKey = 1;[[NSUserDefaults standardUserDefaults] setInteger:vUseSmartSwitchKey forKey:@"UseSmartSwitchKey"];
     vUpperCaseFirstChar = 0;[[NSUserDefaults standardUserDefaults] setInteger:vUpperCaseFirstChar forKey:@"UpperCaseFirstChar"];
     vTempOffSpelling = 0;[[NSUserDefaults standardUserDefaults] setInteger:vTempOffSpelling forKey:@"vTempOffSpelling"];
@@ -320,8 +363,13 @@ extern bool convertToolDontAlertWhenCompleted;
 }
 
 -(void)setRunOnStartup:(BOOL)val {
-    CFStringRef appId = (__bridge CFStringRef)@"com.tuyenmai.OpenKeyHelper";
-    SMLoginItemSetEnabled(appId, val);
+    SMAppService* service = [SMAppService mainAppService];
+    BOOL enabled = service.status == SMAppServiceStatusEnabled;
+    if (enabled == (val != NO))
+        return;
+    NSError* error = nil;
+    if (!(val ? [service registerAndReturnError:&error] : [service unregisterAndReturnError:&error]))
+        NSLog(@"Cannot change login item: %@", error);
 }
 
 -(void)setGrayIcon:(BOOL)val {
@@ -417,24 +465,21 @@ extern bool convertToolDontAlertWhenCompleted;
         [mnuVietnameseLocaleCP1258 setState:NSControlStateValueOn];
     }
     vCodeTable = (int)intCode;
-    
-    //
-    NSInteger intRunOnStartup = [[NSUserDefaults standardUserDefaults] integerForKey:@"RunOnStartup"];
-    [self setRunOnStartup:intRunOnStartup ? YES : NO];
-
 }
 
 -(void)onImputMethodChanged:(BOOL)willNotify {
-    NSInteger intInputMethod = [[NSUserDefaults standardUserDefaults] integerForKey:@"InputMethod"];
-    if (intInputMethod == 0)
-        intInputMethod = 1;
-    else
-        intInputMethod = 0;
-    vLanguage = (int)intInputMethod;
-    [[NSUserDefaults standardUserDefaults] setInteger:intInputMethod forKey:@"InputMethod"];
+    [self setInputMethod:(vLanguage == 0 ? 1 : 0) notify:willNotify];
+    RequestNewSession();
+}
+
+//Sets the given language. Never toggles, so the saved value and the engine cannot drift apart.
+-(void)setInputMethod:(int)language notify:(BOOL)willNotify {
+    vLanguage = language;
+    [[NSUserDefaults standardUserDefaults] setInteger:language forKey:@"InputMethod"];
 
     [self fillData];
     [viewController fillData];
+    [self updateStatus];
     
     if (willNotify)
         OnInputMethodChanged();
@@ -535,7 +580,7 @@ extern bool convertToolDontAlertWhenCompleted;
 
 #pragma mark Reset OpenKey after mac computer awake
 -(void)receiveWakeNote: (NSNotification*)note {
-    [OpenKeyManager initEventTap];
+    [OpenKeyManager ensureEventTap]; //the watchdog keeps trying if this is too early
 }
 
 -(void)receiveSleepNote: (NSNotification*)note {
@@ -547,12 +592,19 @@ extern bool convertToolDontAlertWhenCompleted;
 }
 
 -(void)activeAppChanged: (NSNotification*)note {
-    if (vUseSmartSwitchKey && [OpenKeyManager isInited]) {
-        OnActiveAppChanged();
-    }
+    if (![OpenKeyManager isInited])
+        return;
+    RequestNewSession(); //the caret is in another app now, whatever word was being typed
+    if (vUseSmartSwitchKey)
+        OnActiveAppChanged(note.userInfo[NSWorkspaceApplicationKey]);
+    [self updateStatus];
 }
 
 -(void)registerSupportedNotification {
+    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
+                                                           selector: @selector(receiveWakeNote:)
+                                                               name: NSWorkspaceSessionDidBecomeActiveNotification object: NULL];
+    
     [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
                                                            selector: @selector(receiveWakeNote:)
                                                                name: NSWorkspaceDidWakeNotification object: NULL];

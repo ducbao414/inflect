@@ -60,6 +60,9 @@ string convertUtil(const string& sourceString) {
     if (convertToolToAllNonCaps)
         shouldUpperCase = false;
     
+    //only touch letter case when one of the case options is on
+    const bool changeCase = convertToolToAllCaps || convertToolToAllNonCaps || convertToolToCapsFirstLetter || convertToolToCapsEachWord;
+    
     for (int i = 0; i < data.size(); i++) {
         p = 0;
         //find char with tone/mark
@@ -90,7 +93,7 @@ string convertUtil(const string& sourceString) {
                 target = _codeTable[convertToolToCode][j][k];
                 if ((convertToolToAllCaps || shouldUpperCase) && k % 2 != 0) {
                     target = _codeTable[convertToolToCode][j][k-1];
-                } else if ((convertToolToAllNonCaps || !shouldUpperCase) && k % 2 == 0) {
+                } else if (changeCase && k % 2 == 0) {
                     target = _codeTable[convertToolToCode][j][k+1];
                 }
                 
@@ -133,7 +136,7 @@ string convertUtil(const string& sourceString) {
             target = _codeTable[convertToolToCode][j][k];
             if ((convertToolToAllCaps || shouldUpperCase) && k % 2 != 0) {
                 target = _codeTable[convertToolToCode][j][k-1];
-            } else if ((convertToolToAllNonCaps || !shouldUpperCase) && k % 2 == 0) {
+            } else if (changeCase && k % 2 == 0) {
                 target = _codeTable[convertToolToCode][j][k+1];
             }
             
@@ -156,7 +159,7 @@ string convertUtil(const string& sourceString) {
         //if dont find => normal char
         if (convertToolToAllCaps || shouldUpperCase)
             _temp.push_back(towupper(data[i]));
-        else if (convertToolToAllNonCaps || !shouldUpperCase)
+        else if (changeCase)
             _temp.push_back(towlower(data[i]));
         else
             _temp.push_back(data[i]);

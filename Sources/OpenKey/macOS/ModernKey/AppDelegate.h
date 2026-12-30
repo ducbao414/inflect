@@ -9,11 +9,13 @@
 #import <Cocoa/Cocoa.h>
 #import "ViewController.h"
 
-#define OPENKEY_BUNDLE @"com.tuyenmai.openkey"
+#define OPENKEY_BUNDLE @"com.baonguyen.openkey"
+#define ORIGINAL_OPENKEY_BUNDLE @"com.tuyenmai.openkey"
 
-@interface AppDelegate : NSObject <NSApplicationDelegate>
+@interface AppDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate>
 
 -(void)onImputMethodChanged:(BOOL)willNotify;
+-(void)setInputMethod:(int)language notify:(BOOL)willNotify;
 -(void)onInputMethodSelected;
 
 -(void)askPermission;
