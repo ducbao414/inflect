@@ -1,4 +1,4 @@
-// Force-included when compiling OpenKey.mm for tests. Replaces only the OS edges
+// Force-included when compiling Inflect.mm for tests. Replaces only the OS edges
 // (posting events, current input source, window list) so the real code can run
 // without Accessibility permission and without touching the user's session.
 #ifdef __OBJC__

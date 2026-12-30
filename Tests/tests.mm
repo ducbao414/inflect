@@ -1,4 +1,4 @@
-// End-to-end tests: real OpenKeyCallback + real engine -> simulated text field.
+// End-to-end tests: real InflectCallback + real engine -> simulated text field.
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
 #include <string>
@@ -17,12 +17,10 @@ int vShowIconOnDock=0,vPerformLayoutCompat=0,vFixChromiumBrowser=0;
 @class AppDelegate, ViewController;
 AppDelegate *appDelegate; ViewController *viewController;
 extern "C" {
-void OpenKeyInit(void);
+void InflectInit(void);
 void RequestNewSession(void);
-CGEventRef OpenKeyCallback(CGEventTapProxy, CGEventType, CGEventRef, void*);
-#ifdef FORK
-void OpenKeySetTapDisabledHandler(void (*handler)(void));
-#endif
+CGEventRef InflectCallback(CGEventTapProxy, CGEventType, CGEventRef, void*);
+void InflectSetTapDisabledHandler(void (*handler)(void));
 }
 
 // ---- simulated OS ----
@@ -49,10 +47,10 @@ CFArrayRef T_CopyWindows(CGWindowListOption,CGWindowID){ windowCalls++;
 static void ev(CGEventType t,int kc,CGEventFlags f=0){
     CGEventRef e=CGEventCreateKeyboardEvent(NULL,kc,t!=kCGEventKeyUp); CGEventSetType(e,t); CGEventSetFlags(e,f);
     if(t==kCGEventKeyDown&&kc==0){ UniChar a=(f&kCGEventFlagMaskShift)?'A':'a'; CGEventKeyboardSetUnicodeString(e,1,&a); }
-    CGEventRef r=OpenKeyCallback(NULL,t,e,NULL); if(r) apply(r); CFRelease(e);
+    CGEventRef r=InflectCallback(NULL,t,e,NULL); if(r) apply(r); CFRelease(e);
 }
 static void key(int kc,CGEventFlags f=0){ ev(kCGEventKeyDown,kc,f); ev(kCGEventKeyUp,kc,f); }
-static void mouse(){ CGEventRef e=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,CGPointZero,kCGMouseButtonLeft); OpenKeyCallback(NULL,kCGEventLeftMouseDown,e,NULL); CFRelease(e); }
+static void mouse(){ CGEventRef e=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,CGPointZero,kCGMouseButtonLeft); InflectCallback(NULL,kCGEventLeftMouseDown,e,NULL); CFRelease(e); }
 static void type(const string&s){ for(char c:s){
     if(c==' '){key(KEY_SPACE);continue;} if(c=='<'){key(KEY_DELETE);continue;} if(c=='\n'){key(KEY_RETURN);continue;}
     Uint32 k=_characterMap[(Uint32)(unsigned char)c]; key(k&0xFFFF,(k&CAPS_MASK)?kCGEventFlagMaskShift:0);} }
@@ -101,15 +99,13 @@ static void corpus(bool modern){
     vUseModernOrthography=0;
 }
 
-#ifdef FORK
 static int tapDisabled=0; static void onDisabled(){tapDisabled++;}
-#endif
 int main(int argc,char**argv){ @autoreleasepool{
     setvbuf(stdout,NULL,_IONBF,0);
     fakeSource=CFStringCreateMutable(NULL,0);
     NSDictionary*d=@{@"Spelling":@1,@"FixRecommendBrowser":@1,@"UseMacro":@1,@"UseSmartSwitchKey":@1,@"vRememberCode":@1,@"vOtherLanguage":@1};
     [[NSUserDefaults standardUserDefaults] registerDefaults:d];
-    OpenKeyInit();
+    InflectInit();
     printf("basic\n");
     eq("sentence",run("Tieesng Vieejt raats hay "),"Tiếng Việt rất hay ");
     eq("undo tone",run("ass "),"as "); eq("undo circumflex",run("aaa "),"aa "); eq("dd",run("DDaf Nawngx "),"Đà Nẵng ");
@@ -119,32 +115,26 @@ int main(int argc,char**argv){ @autoreleasepool{
     printf("input source\n");
     langs=@[@"vi"]; eq("steps aside for other language",run("vieejt "),"vieejt ");
     langs=@[@"en"]; eq("resumes",run("vieejt "),"việt ");
-#ifdef FORK
     langs=@[@"en-AU"]; eq("regional English",run("vieejt "),"việt ");
     langs=@[]; eq("source without languages",run("vieejt "),"việt ");
     langs=@[@"en"]; reset(); type("vie"); langs=@[@"vi"]; type("abc"); langs=@[@"en"]; type("s "); eq("no stale word after source switch",get(),"vieabcs ");
-#endif
     printf("spotlight\n");
     spotlight=true; eq("types in Spotlight",run("vieejt nam "),"việt nam "); spotlight=false;
     reset(); windowCalls=0; type("nguwowif vieejt nam "); printf("  window-list queries for one phrase: %d\n",windowCalls);
-#ifdef FORK
     eq("few window-list queries",windowCalls<=2?"ok":"many","ok");
     printf("tap disabled\n");
-    OpenKeySetTapDisabledHandler(onDisabled);
-    OpenKeyCallback(NULL,kCGEventTapDisabledByTimeout,NULL,NULL); OpenKeyCallback(NULL,kCGEventTapDisabledByUserInput,NULL,NULL);
+    InflectSetTapDisabledHandler(onDisabled);
+    InflectCallback(NULL,kCGEventTapDisabledByTimeout,NULL,NULL); InflectCallback(NULL,kCGEventTapDisabledByUserInput,NULL,NULL);
     eq("handler called",std::to_string(tapDisabled),"2");
     eq("still types",run("vieejt "),"việt ");
-#endif
     printf("other tables\n");
     vCodeTable=3; eq("compound unicode",run("Tieesng Vieejt "),"Tiếng Việt ");
     eq("compound: backspace",run("vieejt<<<"),"vi"); vCodeTable=0;
     printf("long words\n"); vRestoreIfWrongSpelling=1;
     { string s="as"; for(int i=0;i<30;i++) s+="b"; string want=s+" "; eq("restore 32-key word",run(s+" "),want); } vRestoreIfWrongSpelling=0;
-#ifdef FORK
     vRestoreIfWrongSpelling=1; reset(); type("bieesgg"); { string left=get(); mouse(); text.clear(); type("vieejt "); eq("click after a misspelled word starts fresh",get(),"việt "); }
     eq("restore does not eat a reopened word",run("vieejt n<<zzz "),"viêtzz "); vRestoreIfWrongSpelling=0;
     vSetCheckSpelling();
-#endif
     printf("macro\n"); { string big; for(int i=0;i<50;i++) big+=char('a'+i%26); addMacro("zz",big); eq("50-char macro",run("zz "),big+" "); addMacro("vn","Việt Nam"); eq("macro",run("vn "),"Việt Nam "); addMacro("as","done"); eq("macro after undoing a tone",run("ass "),"done ");
       vCodeTable=3; onTableCodeChange(); string vs; for(int i=0;i<12;i++) vs+="ấệ"; addMacro("yy",vs); eq("compound macro >16 units",run("yy "),vs+" "); vCodeTable=0; onTableCodeChange(); }
     printf("convert\n"); eq("convert keeps case",convertUtil("Việt NAM"),"Việt NAM");
