@@ -10,12 +10,36 @@ Forked in December 2026 from OpenKey commit [`89c2fd3`](https://github.com/tuyen
 
 ## Install
 
-Requires macOS 13 or later. Build it (below), then:
+Requires macOS 13 or later, on Apple silicon or Intel.
 
-1. Quit OpenKey if it is running. Inflect will not start next to it.
-2. Move `Inflect.app` to Applications and open it.
-3. Allow it in System Settings → Privacy & Security → Accessibility.
-4. Remove Apple's own Vietnamese input source, or switch to ABC or U.S. Inflect pauses while a non-English input source is active.
+**[Download the latest version](https://github.com/ducbao414/inflect/releases/latest)** (notarized by Apple), or [build it yourself](#build-and-test).
+
+### Before you install
+
+Use only one Vietnamese input method at a time, or they will interfere with each other.
+
+**1. Quit other Vietnamese input apps**, such as OpenKey or EVKey, from their menu bar icon. Inflect will not start next to OpenKey.
+
+**2. Stop them from opening at login**
+
+1. Open System Settings → General → Login Items & Extensions (called Login Items on older macOS versions).
+2. Under Open at Login, select the app and click −.
+3. If the app is also in the list of background items further down, turn it off there.
+
+If it still comes back after a restart, turn off the open at login option in that app's own settings (in OpenKey: "Khởi động cùng macOS").
+
+**3. Remove Apple's built-in Vietnamese input (Telex, VNI, etc.)**
+
+1. Open System Settings → Keyboard.
+2. Under Text Input, click Edit… next to Input Sources.
+3. If ABC or U.S. is not in the list, click +, choose English, and add ABC.
+4. Select the Vietnamese input source and click −.
+5. Click Done, and make sure ABC or U.S. is your current input source. Inflect pauses while a non-English input source is active.
+
+### Install Inflect
+
+1. Unzip the download and move `Inflect.app` to Applications.
+2. Open it, and allow it in System Settings → Privacy & Security → Accessibility.
 
 On first launch Inflect copies your OpenKey settings and macros, except smart switch. OpenKey's own settings are not changed.
 
