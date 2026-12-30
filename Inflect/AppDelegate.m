@@ -41,7 +41,7 @@ int vUseMacro = 1;
 int vUseMacroInEnglishMode = 1;
 int vAutoCapsMacro = 0;
 int vSendKeyStepByStep = 0;
-int vUseSmartSwitchKey = 1;
+int vUseSmartSwitchKey = 0;
 int vUpperCaseFirstChar = 0;
 int vTempOffSpelling = 0;
 int vAllowConsonantZFWJ = 0;
@@ -119,8 +119,10 @@ extern bool convertToolDontAlertWhenCompleted;
     if ([prefs objectForKey:@"NonFirstTime"] != nil)
         return;
     NSDictionary* old = [prefs persistentDomainForName:ORIGINAL_OPENKEY_BUNDLE];
+    //Smart switch is on by default in OpenKey, so "on" is rarely a choice. Its app list is mostly accidental too.
+    NSArray* skipped = @[@"DontCheckUpdate", @"UseSmartSwitchKey", @"smartSwitchKey"];
     for (NSString* key in old) {
-        if (![key hasPrefix:@"NS"] && ![key isEqualToString:@"DontCheckUpdate"])
+        if (![key hasPrefix:@"NS"] && ![skipped containsObject:key])
             [prefs setObject:old[key] forKey:key];
     }
 }
@@ -342,7 +344,7 @@ extern bool convertToolDontAlertWhenCompleted;
     vUseMacro = 1; [[NSUserDefaults standardUserDefaults] setInteger:vUseMacro forKey:@"UseMacro"];
     vUseMacroInEnglishMode = 0; [[NSUserDefaults standardUserDefaults] setInteger:vUseMacroInEnglishMode forKey:@"UseMacroInEnglishMode"];
     vSendKeyStepByStep = 0;[[NSUserDefaults standardUserDefaults] setInteger:vSendKeyStepByStep forKey:@"SendKeyStepByStep"];
-    vUseSmartSwitchKey = 1;[[NSUserDefaults standardUserDefaults] setInteger:vUseSmartSwitchKey forKey:@"UseSmartSwitchKey"];
+    vUseSmartSwitchKey = 0;[[NSUserDefaults standardUserDefaults] setInteger:vUseSmartSwitchKey forKey:@"UseSmartSwitchKey"];
     vUpperCaseFirstChar = 0;[[NSUserDefaults standardUserDefaults] setInteger:vUpperCaseFirstChar forKey:@"UpperCaseFirstChar"];
     vTempOffSpelling = 0;[[NSUserDefaults standardUserDefaults] setInteger:vTempOffSpelling forKey:@"vTempOffSpelling"];
     vAllowConsonantZFWJ = 0;[[NSUserDefaults standardUserDefaults] setInteger:vAllowConsonantZFWJ forKey:@"vAllowConsonantZFWJ"];

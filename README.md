@@ -17,7 +17,7 @@ Requires macOS 13 or later. Build it (below), then:
 3. Allow it in System Settings → Privacy & Security → Accessibility.
 4. Remove Apple's own Vietnamese input source, or switch to ABC or U.S. Inflect pauses while a non-English input source is active.
 
-On first launch Inflect copies your OpenKey settings and macros. OpenKey's own settings are not changed.
+On first launch Inflect copies your OpenKey settings and macros, except smart switch. OpenKey's own settings are not changed.
 
 The menu bar shows **í** while Vietnamese is on and **i** while it is off. Option+Z switches. If Inflect cannot work, the first line of its menu says why.
 
@@ -29,6 +29,9 @@ The menu bar shows **í** while Vietnamese is on and **i** while it is off. Opti
 - Smart switch could apply the previous app's language after switching apps, and system helpers (Dock, login window, Touch ID prompt) could change it.
 - The convert hotkey showed a modal alert inside the event tap, which blocked it.
 - Clicking away from a misspelled word (with "restore if invalid" on) left the old word in the engine.
+
+**Different default**
+- Smart switch ("Chuyển chế độ thông minh"), which remembers a language for each app, is off. It made Vietnamese seem to turn off at random. You can turn it on in the control panel.
 
 **Other fixes**
 - Out-of-bounds reads, a crash with quick consonants on long words, and a crash on empty key history (VNI / compound Unicode).
